@@ -1,7 +1,8 @@
-"""Command-line interface: python -m pulsegrid run|serve|report|quality-report|reset"""
+"""Command-line interface: python -m pulsegrid run|serve|report|quality-report|export-gold|reset"""
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import sys
@@ -60,6 +61,8 @@ def main(argv=None) -> int:
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=8000)
 
+    export = sub.add_parser("export-gold", help="export one-minute OHLCV windows as CSV")
+    export.add_argument("--output", required=True, help="new CSV file to create")
     sub.add_parser("report", help="print lineage, quality scorecard, counts")
     p_quality = sub.add_parser("quality-report", help="summarize layer rows and latest run quality")
     p_quality.add_argument("--json", action="store_true", help="emit a JSON object")
@@ -93,6 +96,20 @@ def main(argv=None) -> int:
                   f"(injected: {batch.injected})")
             _print_run(grid.run_batch(batch))
             return 0
+        if args.command == "export-gold":
+            cursor = grid.conn.execute(
+                "SELECT symbol, window_start, open, high, low, close, volume, tick_count "
+                "FROM gold_ohlcv_1m ORDER BY symbol, window_start")
+            try:
+                with open(args.output, "x", encoding="utf-8", newline="") as stream:
+                    writer = csv.writer(stream)
+                    writer.writerow(column[0] for column in cursor.description)
+                    writer.writerows(cursor)
+            except OSError as exc:
+                print(f"Could not export gold windows: {exc}", file=sys.stderr)
+                return 1
+            return 0
+
         if args.command == "report":
             print("table counts:")
             for table, count in grid.table_counts().items():

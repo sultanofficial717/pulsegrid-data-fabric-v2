@@ -21,6 +21,7 @@ overwritten.
 python3 -m pulsegrid run                 # 120k synthetic ticks through the full pipeline
 python3 -m pulsegrid run --incremental   # follow-up batch: new + late-arriving ticks
 python3 -m pulsegrid report              # lineage, quality scorecard, quarantine
+python3 -m pulsegrid quality-report      # compact row counts and latest-run quality
 python3 -m pulsegrid serve               # REST API on http://127.0.0.1:8000
 ```
 
@@ -98,6 +99,24 @@ summary, per-layer row counts, duplicates skipped, quarantine counts and
 every quality-check result — exposed at `/api/v1/lineage` and via
 `python3 -m pulsegrid report`.
 
+For a compact data-quality summary (or machine-readable output), run:
+
+```bash
+python3 -m pulsegrid quality-report
+python3 -m pulsegrid quality-report --json
+```
+
+Both formats show current stored row counts, grouped into bronze, silver
+(including all SCD-2 dimension versions) and gold (including the quality
+scorecard), with a breakdown by table. Layer totals sum table rows, not
+unique source records. They also show the latest run's ID, batch and
+status, exact duplicate deliveries skipped at bronze across all entities,
+new quarantine records from that run (including stale CDC and gate
+failures), and the cumulative quarantine total. On an empty database or
+after a rolled-back run, per-run counters are unavailable (`n/a` in the
+terminal, `null` in JSON); stored row totals are still reported. The
+original `report` command remains available for detailed lineage.
+
 ## Results dashboard
 
 ![PulseGrid pipeline results dashboard](docs/assets/dashboard.svg)
@@ -155,14 +174,15 @@ institution/route, 405 wrong method).
 ## Tests
 
 ```bash
-python3 -m unittest discover -s tests -v   # 15 tests, no dependencies
+python3 -m unittest discover -s tests -v   # no dependencies
 ```
 
 Covered: idempotent re-run (counts unchanged), incremental-only processing,
 contract quarantine with reasons, whole-batch gate failure, schema
 evolution tolerance, watermark late/too-late handling, SCD-2 transitions /
 no-op / stale-CDC quarantine, hand-computed OHLCV fixture, API endpoints /
-pagination / error codes, and run-manifest lineage. CI runs the suite on
+pagination / error codes, run-manifest lineage, and data-quality CLI summaries.
+CI runs the suite on
 Python 3.10–3.12 (`.github/workflows/ci.yml`).
 
 ## Design decisions & trade-offs
@@ -201,8 +221,8 @@ pulsegrid/
   sources.py    deterministic synthetic feeds (duplicates, late, invalid, CDC)
   pipeline.py   bronze/silver/gold, contracts, gates, SCD-2, lineage
   api.py        REST serving layer (stdlib http.server)
-  cli.py        run | serve | report | reset
-tests/          unittest suite (15 tests)
+  cli.py        run | serve | report | quality-report | reset
+tests/          unittest suite
 examples/       sample API session
 Dockerfile, docker-compose.yml, Makefile, pyproject.toml
 ```

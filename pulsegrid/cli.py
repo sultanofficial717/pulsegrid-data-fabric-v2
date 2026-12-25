@@ -1,4 +1,4 @@
-"""Command-line interface: python -m pulsegrid run|serve|report|reset"""
+"""Command-line interface: python -m pulsegrid run|serve|report|quality-report|reset"""
 from __future__ import annotations
 
 import argparse
@@ -21,6 +21,27 @@ def _print_run(result):
           f"{len(failed)} with findings (see report)")
 
 
+def _print_quality_report(report):
+    latest = report["latest_run"]
+    if latest is None:
+        print("No runs recorded. Run 'pulsegrid run' first.")
+    else:
+        print(f"Latest run: {latest['run_id']} batch={latest['batch_id']} "
+              f"status={latest['status']}")
+    print("Current layer row counts:")
+    for name, layer in report["layers"].items():
+        print(f"  {name.title()}: {layer['total']:,}")
+        for table, count in layer["tables"].items():
+            print(f"    {table}: {count:,}")
+    duplicates = report["duplicates_skipped"]
+    quarantined = report["quarantined_this_run"]
+    print("Duplicates skipped (latest run): "
+          + (f"{duplicates:,}" if duplicates is not None else "n/a"))
+    print("Quarantined (latest run): "
+          + (f"{quarantined:,}" if quarantined is not None else "n/a"))
+    print(f"Quarantine total: {report['quarantined_total']:,}")
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="pulsegrid",
                                      description="PulseGrid data fabric")
@@ -40,6 +61,8 @@ def main(argv=None) -> int:
     p_serve.add_argument("--port", type=int, default=8000)
 
     sub.add_parser("report", help="print lineage, quality scorecard, counts")
+    p_quality = sub.add_parser("quality-report", help="summarize layer rows and latest run quality")
+    p_quality.add_argument("--json", action="store_true", help="emit a JSON object")
     sub.add_parser("reset", help="delete the local database")
 
     args = parser.parse_args(argv)
@@ -95,6 +118,13 @@ def main(argv=None) -> int:
                       f"status={r['status']} duration_ms={r['duration_ms']}")
                 print("  " + json.dumps(json.loads(r["counts_json"]),
                                          indent=2).replace("\n", "\n  "))
+            return 0
+        if args.command == "quality-report":
+            report = grid.quality_report()
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                _print_quality_report(report)
             return 0
     finally:
         grid.close()

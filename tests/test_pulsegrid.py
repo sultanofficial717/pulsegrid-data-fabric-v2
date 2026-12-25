@@ -4,10 +4,14 @@ import os
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from pulsegrid.api import PulseGridAPI
+from pulsegrid.cli import main as cli_main
 from pulsegrid.pipeline import PulseGrid
 from pulsegrid.sources import (SESSION_START, SourceBatch, generate_batch,
                                generate_incremental_batch)
@@ -252,6 +256,99 @@ class TestLineage(PulseGridTestCase):
         checks = json.loads(rows[0]["checks_json"])
         self.assertTrue(any(c["check_name"] == "batch_violation_rate_gate"
                             for c in checks))
+
+
+class TestQualityReport(PulseGridTestCase):
+    def report(self, as_json=True):
+        args = ["--db", self.db, "quality-report"]
+        if as_json:
+            args.append("--json")
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(cli_main(args), 0)
+        return json.loads(output.getvalue()) if as_json else output.getvalue()
+
+    def test_empty_database(self):
+        report = self.report()
+        self.assertIsNone(report["latest_run"])
+        self.assertIsNone(report["duplicates_skipped"])
+        self.assertIsNone(report["quarantined_this_run"])
+        self.assertEqual(report["quarantined_total"], 0)
+        for layer in report["layers"].values():
+            self.assertEqual(layer["total"], 0)
+        self.assertIn("No runs recorded", self.report(as_json=False))
+
+    def test_summary_counts_and_text(self):
+        ticks = [tick(f"T{i}", SESSION_START + i, 100.0) for i in range(25)]
+        batch = small_batch(ticks + [ticks[0], tick("BAD", SESSION_START, -1.0)])
+        result = self.grid.run_batch(batch)
+        report = self.report()
+        self.assertEqual(report["latest_run"]["run_id"], result.run_id)
+        self.assertEqual(report["layers"]["bronze"]["total"], 28)
+        self.assertEqual(report["layers"]["silver"]["total"], 27)
+        self.assertEqual(report["layers"]["gold"]["tables"], {
+            "gold_ohlcv_1m": 1, "gold_institution_exposure": 1,
+            "gold_quality_scorecard": 6,
+        })
+        self.assertEqual(report["layers"]["gold"]["total"], 8)
+        self.assertEqual(report["duplicates_skipped"], 1)
+        self.assertEqual(report["quarantined_this_run"], 1)
+        self.assertEqual(report["quarantined_total"], 1)
+        output = self.report(as_json=False)
+        for label in ("Bronze: 28", "Silver: 27", "Gold: 8",
+                      "Duplicates skipped (latest run): 1",
+                      "Quarantined (latest run): 1", "Quarantine total: 1"):
+            self.assertIn(label, output)
+
+    def test_replay_same_second_uses_latest_manifest(self):
+        ticks = [tick(f"T{i}", SESSION_START + i, 100.0) for i in range(25)]
+        batch = small_batch(ticks + [tick("BAD", SESSION_START, -1.0)])
+        with patch("pulsegrid.pipeline.time.time", return_value=SESSION_START):
+            self.grid.run_batch(batch)
+            replay = self.grid.run_batch(batch)
+        report = self.report()
+        self.assertEqual(report["latest_run"]["run_id"], replay.run_id)
+        self.assertEqual(report["duplicates_skipped"], 28)
+        self.assertEqual(report["quarantined_this_run"], 0)
+        self.assertEqual(report["quarantined_total"], 1)
+
+    def test_gate_failure_and_failed_transaction(self):
+        batch = small_batch([tick("BAD", SESSION_START, -1.0),
+                             tick("GOOD", SESSION_START, 100.0)])
+        result = self.grid.run_batch(batch)
+        report = self.report()
+        self.assertEqual(report["latest_run"]["status"], "gate_failed")
+        self.assertEqual(report["quarantined_this_run"], 2)
+        self.assertEqual(report["quarantined_total"], 2)
+        self.assertEqual(report["layers"]["silver"]["tables"]["silver_ticks"], 0)
+
+        with patch.object(self.grid, "_build_gold", side_effect=RuntimeError("test")):
+            with self.assertRaises(RuntimeError):
+                self.grid.run_batch(small_batch([
+                    tick("OTHER", SESSION_START, -2.0)], "failed-batch"))
+        failed = self.report()
+        self.assertNotEqual(failed["latest_run"]["run_id"], result.run_id)
+        self.assertEqual(failed["latest_run"]["status"], "failed")
+        self.assertIsNone(failed["duplicates_skipped"])
+        self.assertIsNone(failed["quarantined_this_run"])
+        self.assertEqual(failed["layers"], report["layers"])
+        self.assertEqual(failed["quarantined_total"], 2)
+
+        self.grid.run_batch(small_batch([tick("OTHER", SESSION_START, -2.0)],
+                                        "next-batch"))
+        recovered = self.report()
+        self.assertEqual(recovered["quarantined_this_run"], 1)
+        self.assertEqual(recovered["quarantined_total"], 3)
+
+    def test_stale_cdc_counts_as_quarantined(self):
+        self.grid.run_batch(small_batch([tick("T1", SESSION_START, 100.0)]))
+        stale = small_batch([], "batch-2")
+        stale.institutions_cdc[0]["effective_ts"] = SESSION_START - 90000
+        stale.institutions_cdc[0]["rating"] = "CCC"
+        self.grid.run_batch(stale)
+        report = self.report()
+        self.assertEqual(report["quarantined_this_run"], 1)
+        self.assertEqual(report["quarantined_total"], 1)
 
 
 if __name__ == "__main__":

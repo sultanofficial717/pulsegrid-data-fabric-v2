@@ -510,3 +510,48 @@ class PulseGrid:
                   "gold_ohlcv_1m", "gold_institution_exposure", "runs"]
         return {t: self.conn.execute(f"SELECT COUNT(*) c FROM {t}")
                 .fetchone()["c"] for t in tables}
+
+    def quality_report(self) -> dict:
+        """Return layer row totals and counters from the latest run manifest."""
+        layer_tables = {
+            "bronze": ("bronze_events",),
+            "silver": ("silver_ticks", "silver_instruments", "silver_filings",
+                       "dim_institution"),
+            "gold": ("gold_ohlcv_1m", "gold_institution_exposure",
+                     "gold_quality_scorecard"),
+        }
+        # One read snapshot for the row totals and manifests, even if a batch
+        # finishes while a separate CLI process is reading the database.
+        fields = [f"(SELECT COUNT(*) FROM {table}) AS {table}"
+                  for tables in layer_tables.values() for table in tables]
+        fields.append("(SELECT COUNT(*) FROM quarantine) AS quarantined_total")
+        row = self.query(f"""
+            WITH latest AS (SELECT rowid, * FROM runs ORDER BY rowid DESC LIMIT 1)
+            SELECT {', '.join(fields)},
+                latest.run_id, latest.batch_id, latest.status, latest.counts_json,
+                (SELECT counts_json FROM runs
+                 WHERE rowid < latest.rowid AND status IN ('success', 'gate_failed')
+                 ORDER BY rowid DESC LIMIT 1) AS previous_counts_json
+            FROM (SELECT 1) LEFT JOIN latest ON 1 = 1
+        """)[0]
+        layers = {}
+        for layer, tables in layer_tables.items():
+            counts = {table: row[table] for table in tables}
+            layers[layer] = {"total": sum(counts.values()), "tables": counts}
+
+        latest_run = None
+        duplicates = quarantined = None
+        if row["run_id"] is not None:
+            latest_run = {key: row[key] for key in ("run_id", "batch_id", "status")}
+            # Failed transactions roll back their changes; do not present
+            # partial counters from their manifests as committed results.
+            if row["status"] in ("success", "gate_failed"):
+                counts = json.loads(row["counts_json"])
+                duplicates = sum(value for key, value in counts.items()
+                                 if key.startswith("bronze_")
+                                 and key.endswith("_duplicates_skipped"))
+                previous = json.loads(row["previous_counts_json"] or "{}")
+                quarantined = counts["quarantine_total"] - previous.get("quarantine_total", 0)
+        return {"layers": layers, "latest_run": latest_run,
+                "duplicates_skipped": duplicates, "quarantined_this_run": quarantined,
+                "quarantined_total": row["quarantined_total"]}

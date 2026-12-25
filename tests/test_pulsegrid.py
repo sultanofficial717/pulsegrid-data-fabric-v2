@@ -1,4 +1,7 @@
 """PulseGrid test suite -- stdlib unittest, no external dependencies."""
+import contextlib
+import csv
+import io
 import json
 import os
 import sys
@@ -8,6 +11,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from pulsegrid.api import PulseGridAPI
+from pulsegrid.cli import main
 from pulsegrid.pipeline import PulseGrid
 from pulsegrid.sources import (SESSION_START, SourceBatch, generate_batch,
                                generate_incremental_batch)
@@ -46,6 +50,33 @@ class PulseGridTestCase(unittest.TestCase):
 
 
 class TestIdempotency(PulseGridTestCase):
+    def test_export_gold_empty_and_populated(self):
+        output = os.path.join(self.tmp.name, "minute windows.csv")
+        args = ["--db", self.db, "export-gold", "--output", output]
+        header = ["symbol", "window_start", "open", "high", "low", "close",
+                  "volume", "tick_count"]
+        self.assertEqual(main(args), 0)
+        with open(output, encoding="utf-8", newline="") as stream:
+            self.assertEqual(list(csv.reader(stream)), [header])
+
+        self.grid.run_batch(small_batch([
+            tick("T2", SESSION_START + 62, 104.0, volume=7),
+            tick("T1", SESSION_START + 5, 101.0, volume=3),
+        ]))
+        os.remove(output)
+        self.assertEqual(main(args), 0)
+        with open(output, encoding="utf-8", newline="") as stream:
+            rows = list(csv.reader(stream))
+        self.assertEqual(rows, [header,
+            ["SYN0001", str(SESSION_START), "101.0", "101.0", "101.0", "101.0", "3", "1"],
+            ["SYN0001", str(SESSION_START + 60), "104.0", "104.0", "104.0", "104.0", "7", "1"],
+        ])
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(main(args), 1)
+        self.assertIn("Could not export gold windows", errors.getvalue())
+        with open(output, encoding="utf-8", newline="") as stream:
+            self.assertEqual(list(csv.reader(stream)), rows)
+
     def test_rerun_same_batch_is_noop(self):
         batch = generate_batch(seed=7, ticks=2000)
         first = self.grid.run_batch(batch)

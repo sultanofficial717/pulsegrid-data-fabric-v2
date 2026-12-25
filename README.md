@@ -24,6 +24,13 @@ python3 -m pulsegrid report              # lineage, quality scorecard, quarantin
 python3 -m pulsegrid serve               # REST API on http://127.0.0.1:8000
 ```
 
+To open the one-minute gold windows in a spreadsheet, run
+`python3 -m pulsegrid export-gold --output windows.csv`. For another database,
+put `--db path/to/store.db` before `export-gold`. Each UTF-8 row contains
+the symbol, window start (Unix seconds), open, high, low, close, volume and
+tick count, sorted by symbol then time. An empty table gives just the header.
+Choose a new filename each time to avoid overwriting previous exports.
+
 Requires Python 3.10+. No dependencies. Or with Docker:
 
 ```bash

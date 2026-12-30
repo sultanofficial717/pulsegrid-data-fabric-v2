@@ -54,7 +54,8 @@ flowchart LR
     subgraph Silver["🥈 Silver — cleansed & conformed"]
         F[silver_ticks<br/>dedup · watermark]
         G[dim_institution<br/>SCD Type 2]
-        H[silver_instruments<br/>silver_filings]
+        H[silver_instruments]
+        N[silver_filings]
         Q[(quarantine<br/>dead-letter + reason)]
     end
     subgraph Gold["🥇 Gold — marts"]
@@ -63,13 +64,28 @@ flowchart LR
         K[gold_quality_scorecard]
     end
     A & B & C & D --> E
-    E -->|data contracts| F & G & H
-    E -->|violations| Q
-    F & G & H --> I & J
-    F --> K
+    E --> F & G & H & N
+    E -->|rejected ticks or stale CDC| Q
+    F --> I
+    F & G & H --> J
+    F & G & H --> R[(quality_results)]
+    R --> K
     I & J & K --> L[REST API<br/>/api/v1/*]
-    E -.-> M[(run manifest<br/>lineage & audit)]
+    P[run_batch] -.->|counts and checks| M[(runs<br/>run manifest)]
+    M -->|lineage| L
+    Q -->|reasons and counts| L
 ```
+
+### Follow one batch in the code
+
+1. Start in [cli.py](pulsegrid/cli.py). The `run` command asks
+   [sources.py](pulsegrid/sources.py) for an initial or incremental batch.
+2. Follow `PulseGrid.run_batch` in [pipeline.py](pulsegrid/pipeline.py).
+   Trace a tick from `_land_bronze` through `_load_ticks` to `_build_gold`.
+   If it arrives too late, look for `too_late_beyond_watermark` in quarantine.
+   For an institution rating change, follow `_apply_institution_cdc` instead.
+3. Check [api.py](pulsegrid/api.py) to see how `/api/v1/lineage` exposes
+   the run manifest and `/api/v1/quarantine` groups rejected records by reason.
 
 ### Medallion layers
 
